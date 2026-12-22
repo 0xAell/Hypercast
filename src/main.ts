@@ -70,16 +70,18 @@ function nowLabel(): string {
   }).format(new Date());
 }
 
-function safeBigInt(input: unknown, fallback = 0n): bigint {
+export function safeBigInt(input: unknown, fallback = 0n): bigint {
   if (typeof input === 'bigint') {
-    return input;
+    return input < 0n ? fallback : input;
   }
   if (typeof input === 'number' && Number.isFinite(input)) {
-    return BigInt(Math.max(0, Math.trunc(input)));
+    return input < 0 ? fallback : BigInt(Math.trunc(input));
   }
   if (typeof input === 'string') {
-    const parsed = Number.parseFloat(input);
-    return Number.isFinite(parsed) ? BigInt(Math.max(0, Math.trunc(parsed))) : fallback;
+    const trimmed = input.trim();
+    if (!trimmed) return fallback;
+    if (/^\d+$/.test(trimmed)) return BigInt(trimmed);
+    if (/^0x[0-9a-fA-F]+$/i.test(trimmed)) return BigInt(trimmed);
   }
   return fallback;
 }
@@ -649,4 +651,6 @@ function boot() {
   startMode(config.ui.fallbackMode);
 }
 
-boot();
+if (typeof document !== 'undefined') {
+  boot();
+}

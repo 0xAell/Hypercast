@@ -55,38 +55,72 @@ const TRUSTED_LOCAL_HOSTS = new Set([
   '[::1]',
 ]);
 
-function parseBoolean(value: string | null, fallback = false): boolean {
-  if (!value) {
-    return fallback;
+function tryParseBoolean(value: string | null): boolean | null {
+  const normalized = value?.trim().toLowerCase();
+  if (!normalized) {
+    return null;
   }
 
-  return ['1', 'true', 'yes', 'on'].includes(value.toLowerCase());
+  if (['1', 'true', 'yes', 'on'].includes(normalized)) {
+    return true;
+  }
+
+  if (['0', 'false', 'no', 'off'].includes(normalized)) {
+    return false;
+  }
+
+  return null;
 }
 
-function parseInteger(value: string | null, fallback: number, min = 1, max = 2_000_000): number {
-  if (!value) {
-    return fallback;
+function resolveBoolean(candidates: Array<string | null>, fallback = false): boolean {
+  for (const candidate of candidates) {
+    const parsed = tryParseBoolean(candidate);
+    if (parsed !== null) {
+      return parsed;
+    }
   }
 
-  const parsed = Number.parseInt(value, 10);
-  if (!Number.isFinite(parsed)) {
-    return fallback;
+  return fallback;
+}
+
+function tryParseInteger(value: string | null, min = 1, max = 2_000_000): number | null {
+  const trimmed = value?.trim();
+  if (!trimmed || !/^\d+$/.test(trimmed)) {
+    return null;
   }
 
-  if (parsed < min || parsed > max) {
-    return fallback;
+  const parsed = Number.parseInt(trimmed, 10);
+  if (!Number.isSafeInteger(parsed) || parsed < min || parsed > max) {
+    return null;
   }
 
   return parsed;
 }
 
+function resolveInteger(
+  candidates: Array<string | null>,
+  fallback: number,
+  min = 1,
+  max = 2_000_000
+): number {
+  for (const candidate of candidates) {
+    const parsed = tryParseInteger(candidate, min, max);
+    if (parsed !== null) {
+      return parsed;
+    }
+  }
+
+  return fallback;
+}
+
 function safeParseUrl(raw: string | null): string | null {
-  if (!raw) {
+  const trimmed = raw?.trim();
+  if (!trimmed) {
     return null;
   }
 
   try {
-    const url = new URL(raw);
+    const url = new URL(trimmed);
     if (!['http:', 'https:'].includes(url.protocol)) {
       return null;
     }
@@ -95,6 +129,33 @@ function safeParseUrl(raw: string | null): string | null {
   } catch {
     return null;
   }
+}
+
+function safeParseSpacetimeUri(raw: string | null): string | null {
+  const trimmed = raw?.trim();
+  if (!trimmed) {
+    return null;
+  }
+
+  try {
+    const url = new URL(trimmed);
+    if (!['ws:', 'wss:', 'http:', 'https:'].includes(url.protocol)) {
+      return null;
+    }
+
+    return trimmed;
+  } catch {
+    return null;
+  }
+}
+
+function parseMode(raw: string | null): 'hypersnap' | 'spacetime' | null {
+  const normalized = raw?.trim().toLowerCase();
+  if (normalized === 'spacetime' || normalized === 'hypersnap') {
+    return normalized;
+  }
+
+  return null;
 }
 
 function getQueryParam(key: string): string | null {
@@ -123,87 +184,94 @@ export function isTrustedHypersnapHost(url: URL): boolean {
 }
 
 export function loadClientConfig(): ClientConfig {
-  const endpointFromQuery = safeParseUrl(getQueryParam('hypersnap') ?? getQueryParam('hypersnapBaseUrl'));
+  const endpointFromQuery =
+    safeParseUrl(getQueryParam('hypersnap')) ?? safeParseUrl(getQueryParam('hypersnapBaseUrl'));
   const endpointFromStorage = safeParseUrl(readStoredValue(CLIENT_STORAGE_KEYS.hypersnapUrl));
   const baseUrl = endpointFromQuery ?? endpointFromStorage ?? DEFAULT_HYPERSNAP_BASE_URL;
   const parsedBaseUrl = new URL(baseUrl);
 
-  const allowUntrustedHost = parseBoolean(
-    getQueryParam('hypersnapAllowUntrustedHost') ??
-      getQueryParam('allowUntrustedHost') ??
-      getQueryParam('allow_untrusted') ??
+  const allowUntrustedHost = resolveBoolean(
+    [
+      getQueryParam('hypersnapAllowUntrustedHost'),
+      getQueryParam('allowUntrustedHost'),
+      getQueryParam('allow_untrusted'),
       readStoredValue(CLIENT_STORAGE_KEYS.allowUntrustedHost),
+    ],
     false
   );
 
   const hypersnap = {
     baseUrl,
-    timeoutMs: parseInteger(
-      getQueryParam('hypersnapTimeoutMs') ?? readStoredValue(CLIENT_STORAGE_KEYS.hypersnapTimeoutMs),
+    timeoutMs: resolveInteger(
+      [getQueryParam('hypersnapTimeoutMs'), readStoredValue(CLIENT_STORAGE_KEYS.hypersnapTimeoutMs)],
       DEFAULT_HYPERSNAP_TIMEOUT_MS,
       1_000,
       120_000
     ),
-    pageSize: parseInteger(
-      getQueryParam('hypersnapPageSize') ?? readStoredValue(CLIENT_STORAGE_KEYS.hypersnapPageSize),
+    pageSize: resolveInteger(
+      [getQueryParam('hypersnapPageSize'), readStoredValue(CLIENT_STORAGE_KEYS.hypersnapPageSize)],
       DEFAULT_HYPERSNAP_PAGE_SIZE,
       10,
       500
     ),
-    pollIntervalMs: parseInteger(
-      getQueryParam('hypersnapPollIntervalMs') ??
+    pollIntervalMs: resolveInteger(
+      [
+        getQueryParam('hypersnapPollIntervalMs'),
         readStoredValue(CLIENT_STORAGE_KEYS.hypersnapPollIntervalMs),
+      ],
       DEFAULT_HYPERSNAP_POLL_MS,
       5_000,
       120_000
     ),
-    maxPagesPerPoll: parseInteger(
-      getQueryParam('hypersnapMaxPages') ?? readStoredValue(CLIENT_STORAGE_KEYS.hypersnapMaxPages),
+    maxPagesPerPoll: resolveInteger(
+      [getQueryParam('hypersnapMaxPages'), readStoredValue(CLIENT_STORAGE_KEYS.hypersnapMaxPages)],
       DEFAULT_HYPERSNAP_MAX_PAGES,
       1,
       50
     ),
-    reverse: parseBoolean(
-      getQueryParam('hypersnapReverse') ?? readStoredValue(CLIENT_STORAGE_KEYS.hypersnapReverse),
+    reverse: resolveBoolean(
+      [getQueryParam('hypersnapReverse'), readStoredValue(CLIENT_STORAGE_KEYS.hypersnapReverse)],
       true
     ),
     allowUntrustedHost,
     hostIsTrusted: allowUntrustedHost || isTrustedHypersnapHost(parsedBaseUrl),
   } as const;
 
-  const uiLimit = parseInteger(
-    getQueryParam('uiLimit') ?? readStoredValue(CLIENT_STORAGE_KEYS.uiLimit),
+  const uiLimit = resolveInteger(
+    [getQueryParam('uiLimit'), readStoredValue(CLIENT_STORAGE_KEYS.uiLimit)],
     DEFAULT_UI_LIMIT,
     5,
     500
   );
 
-  const spacetimeEnabled = parseBoolean(
-    getQueryParam('spacetimeEnabled') ?? readStoredValue(CLIENT_STORAGE_KEYS.spacetimeEnabled),
+  const spacetimeEnabled = resolveBoolean(
+    [getQueryParam('spacetimeEnabled'), readStoredValue(CLIENT_STORAGE_KEYS.spacetimeEnabled)],
     true
   );
+
+  const spacetimeUri =
+    safeParseSpacetimeUri(getQueryParam('spacetimedbUri')) ??
+    safeParseSpacetimeUri(readStoredValue(CLIENT_STORAGE_KEYS.spacetimeUri)) ??
+    'ws://localhost:3000';
+
+  const spacetimeDb =
+    getQueryParam('spacetimedbDb')?.trim() ||
+    readStoredValue(CLIENT_STORAGE_KEYS.spacetimeDb)?.trim() ||
+    'hypercast';
 
   return {
     hypersnap,
     spacetime: {
-      uri:
-        getQueryParam('spacetimedbUri') ??
-        readStoredValue(CLIENT_STORAGE_KEYS.spacetimeUri) ??
-        'ws://localhost:3000',
-      databaseName:
-        getQueryParam('spacetimedbDb') ??
-        readStoredValue(CLIENT_STORAGE_KEYS.spacetimeDb) ??
-        'hypercast',
+      uri: spacetimeUri,
+      databaseName: spacetimeDb,
       enabled: spacetimeEnabled,
     },
     ui: {
       initialLimit: uiLimit,
       fallbackMode:
-        getQueryParam('mode') === 'spacetime'
-          ? 'spacetime'
-          : getQueryParam('mode') === 'hypersnap'
-            ? 'hypersnap'
-            : (readStoredValue(CLIENT_STORAGE_KEYS.mode) as 'spacetime' | 'hypersnap' | null) ?? 'hypersnap',
+        parseMode(getQueryParam('mode')) ??
+        parseMode(readStoredValue(CLIENT_STORAGE_KEYS.mode)) ??
+        'hypersnap',
     },
   };
 }

@@ -2,30 +2,38 @@ import { PollerRuntimeConfig, AppConfig, SpaceTimeConfig, PollerState, PollCurso
 
 const DEFAULT_HYPERCAST_STATE_FILE = '.hypercast-state.json';
 
+function stripIpv6Brackets(host: string): string {
+  return host.startsWith('[') && host.endsWith(']') ? host.slice(1, -1) : host;
+}
+
 function parseIntEnv(value: string | undefined, fallback: number): number {
-  if (!value) return fallback;
-  const parsed = Number.parseInt(value, 10);
-  if (Number.isNaN(parsed) || parsed <= 0) {
+  const trimmed = value?.trim();
+  if (!trimmed || !/^\d+$/.test(trimmed)) return fallback;
+  const parsed = Number.parseInt(trimmed, 10);
+  if (!Number.isSafeInteger(parsed) || parsed <= 0) {
     return fallback;
   }
   return parsed;
 }
 
 function parseBoolEnv(value: string | undefined, fallback: boolean): boolean {
-  if (value === undefined) return fallback;
-  return ['1', 'true', 'yes', 'on'].includes(value.toLowerCase());
+  const normalized = value?.trim().toLowerCase();
+  if (!normalized) return fallback;
+  if (['1', 'true', 'yes', 'on'].includes(normalized)) return true;
+  if (['0', 'false', 'no', 'off'].includes(normalized)) return false;
+  return fallback;
 }
 
 function parseAllowedHosts(value: string | undefined): string[] {
-  if (!value) return ['localhost', '127.0.0.1'];
+  if (!value) return ['localhost', '127.0.0.1', '::1'];
   return value
     .split(',')
-    .map(host => host.trim().toLowerCase())
+    .map(host => stripIpv6Brackets(host.trim().toLowerCase()))
     .filter(host => host.length > 0);
 }
 
 function normalizeHosts(url: URL): string {
-  return url.hostname.toLowerCase();
+  return stripIpv6Brackets(url.hostname.toLowerCase());
 }
 
 function validateHypersnapUrl(rawUrl: string, allowUntrusted: boolean, allowedHosts: string[]): string {
@@ -44,6 +52,27 @@ function validateHypersnapUrl(rawUrl: string, allowUntrusted: boolean, allowedHo
   return parsed.origin;
 }
 
+function normalizeNonNegativeBigIntString(raw: unknown): string | null {
+  if (typeof raw === 'number') {
+    if (!Number.isSafeInteger(raw) || raw < 0) return null;
+    return String(raw);
+  }
+
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim();
+    if (!/^\d+$/.test(trimmed)) return null;
+    return BigInt(trimmed).toString();
+  }
+
+  return null;
+}
+
+function normalizePageToken(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  return trimmed.length > 0 ? trimmed : null;
+}
+
 export function parsePollerState(raw?: string | null): PollerState {
   if (!raw) {
     return {
@@ -54,10 +83,11 @@ export function parsePollerState(raw?: string | null): PollerState {
 
   try {
     const parsed = JSON.parse(raw);
-    if (typeof parsed?.fromEventId === 'string' && parsed.fromEventId.trim()) {
+    const fromEventId = normalizeNonNegativeBigIntString(parsed?.fromEventId);
+    if (fromEventId !== null) {
       return {
-        fromEventId: parsed.fromEventId,
-        pageToken: typeof parsed.pageToken === 'string' ? parsed.pageToken : null,
+        fromEventId,
+        pageToken: normalizePageToken(parsed?.pageToken),
       };
     }
   } catch {
@@ -71,16 +101,10 @@ export function parsePollerState(raw?: string | null): PollerState {
 }
 
 export function cursorFromState(state: PollerState): PollCursor {
-  let fromEventId = 0n;
-  try {
-    fromEventId = BigInt(state.fromEventId);
-  } catch {
-    fromEventId = 0n;
-  }
-
+  const fromEventId = normalizeNonNegativeBigIntString(state.fromEventId);
   return {
-    fromEventId,
-    pageToken: state.pageToken ?? null,
+    fromEventId: fromEventId !== null ? BigInt(fromEventId) : 0n,
+    pageToken: normalizePageToken(state.pageToken),
   };
 }
 
