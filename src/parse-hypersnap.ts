@@ -48,6 +48,19 @@ interface RawHypersnapEvent {
 }
 
 const MAX_TEXT_LENGTH = 2048;
+export const FARCASTER_EPOCH_UNIX_SECONDS = 1_609_459_200;
+
+const STANDARD_BASE64_RE =
+  /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{4}|[A-Za-z0-9+/]{3}=|[A-Za-z0-9+/]{2}==)$/;
+const UNPADDED_STD_BASE64_RE = /^[A-Za-z0-9+/]+$/;
+const BASE64URL_RE = /^[A-Za-z0-9_-]+={0,2}$/;
+
+function toUnixTimestampSeconds(timestampSeconds: number): number {
+  if (timestampSeconds > 0 && timestampSeconds < FARCASTER_EPOCH_UNIX_SECONDS) {
+    return timestampSeconds + FARCASTER_EPOCH_UNIX_SECONDS;
+  }
+  return timestampSeconds;
+}
 
 function asString(input: unknown, fallback = ''): string {
   return typeof input === 'string' ? input : fallback;
@@ -85,28 +98,51 @@ function asBigInt(input: unknown, fallback = 0n): bigint {
   return fallback;
 }
 
+function decodeBase64ToHex(raw: string): string | null {
+  let normalized = raw;
+  if (raw.includes('-') || raw.includes('_')) {
+    if (!BASE64URL_RE.test(raw)) return null;
+    const unpadded = raw.replace(/=+$/, '');
+    if (unpadded.length === 0 || unpadded.length % 4 === 1) return null;
+    const padLength = (4 - (unpadded.length % 4)) % 4;
+    normalized = `${unpadded.replace(/-/g, '+').replace(/_/g, '/')}${'='.repeat(padLength)}`;
+  } else if ((raw.includes('+') || raw.includes('/')) && !raw.includes('=')) {
+    if (!UNPADDED_STD_BASE64_RE.test(raw) || raw.length % 4 === 1) return null;
+    const padLength = (4 - (raw.length % 4)) % 4;
+    normalized = `${raw}${'='.repeat(padLength)}`;
+  } else if (raw.length % 4 !== 0 || !STANDARD_BASE64_RE.test(raw)) {
+    return null;
+  }
+
+  try {
+    const binary = globalThis.atob(normalized);
+    if (binary.length === 0 || globalThis.btoa(binary) !== normalized) {
+      return null;
+    }
+
+    let hex = '0x';
+    for (let i = 0; i < binary.length; i += 1) {
+      hex += binary.charCodeAt(i).toString(16).padStart(2, '0');
+    }
+    return hex;
+  } catch {
+    return null;
+  }
+}
+
 function normalizeHash(input: unknown): string | null {
-  const raw = asString(input);
+  const raw = asString(input).trim();
   if (!raw) return null;
 
-  if (/^0x[0-9a-fA-F]+$/.test(raw)) {
-    return `0x${raw.slice(2).toLowerCase()}`;
+  if (raw.startsWith('0x') || raw.startsWith('0X')) {
+    return /^0x[0-9a-fA-F]+$/i.test(raw) ? `0x${raw.slice(2).toLowerCase()}` : null;
   }
 
   if (/^[0-9a-fA-F]+$/.test(raw)) {
     return `0x${raw.toLowerCase()}`;
   }
 
-  if (/^[A-Za-z0-9+/=]+$/.test(raw)) {
-    try {
-      const decoded = Buffer.from(raw, 'base64');
-      return decoded.length === 0 ? null : `0x${decoded.toString('hex')}`;
-    } catch {
-      return null;
-    }
-  }
-
-  return null;
+  return decodeBase64ToHex(raw);
 }
 
 function normalizeText(input: unknown): string {
@@ -135,7 +171,7 @@ function parseCastAdd(
   const castAddBody = message.data.castAddBody ?? {};
   if (!hash) return null;
 
-  const createdAtSeconds = asNumber(message.data.timestamp, timestampSeconds);
+  const createdAtSeconds = toUnixTimestampSeconds(asNumber(message.data.timestamp, timestampSeconds));
   const parentHash = normalizeHash(castAddBody.parentCastId?.hash);
   const parentFid = parentHash ? asNumber(castAddBody.parentCastId?.fid, 0) : null;
 
@@ -162,6 +198,7 @@ function parseCastRemove(
   timestampSeconds: number
 ): ParsedDeleteAction | null {
   if (!message?.data || message.data.type !== 'MESSAGE_TYPE_CAST_REMOVE') return null;
+  timestampSeconds = toUnixTimestampSeconds(asNumber(message.data.timestamp, timestampSeconds));
 
   const targetHash = normalizeHash(message.data.castRemoveBody?.targetHash);
   if (!targetHash) return null;
@@ -216,12 +253,18 @@ function parseDeletedMessageList(
 }
 
 export function parseEventsResponse(rawJson: string): ParsedEventsPage {
-  let payload: RawHypersnapEnvelope;
+  let parsedJson: unknown;
   try {
-    payload = JSON.parse(rawJson) as RawHypersnapEnvelope;
+    parsedJson = JSON.parse(rawJson);
   } catch {
     throw new Error('Hypersnap response was not valid JSON');
   }
+
+  if (!parsedJson || typeof parsedJson !== 'object' || Array.isArray(parsedJson)) {
+    throw new Error('Hypersnap response must be a JSON object');
+  }
+
+  const payload = parsedJson as RawHypersnapEnvelope;
 
   const incoming = Array.isArray(payload.events) ? payload.events : [];
   const parsed: ParsedEvent[] = [];

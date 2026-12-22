@@ -1,5 +1,7 @@
+import { realpathSync } from 'node:fs';
 import { readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import 'dotenv/config';
 
 import {
@@ -17,13 +19,13 @@ import {
   toStateFilePayload,
 } from '../src/config.js';
 
-interface CliOptions {
+export interface CliOptions {
   once: boolean;
   maxPages: number;
   pollTimeoutMs: number;
 }
 
-interface Summary {
+export interface Summary {
   applied: number;
   inserted: number;
   deleted: number;
@@ -33,21 +35,40 @@ interface Summary {
   error?: string;
 }
 
-function parseArgs(): CliOptions {
-  const args = process.argv.slice(2);
+function readFlagValue(args: string[], flag: string): string | undefined {
+  for (let i = 0; i < args.length; i += 1) {
+    const arg = args[i];
+    if (arg.startsWith(`${flag}=`)) {
+      return arg.slice(flag.length + 1);
+    }
+    if (arg === flag && i + 1 < args.length) {
+      return args[i + 1];
+    }
+  }
+  return undefined;
+}
+
+export function parseArgs(
+  args: string[] = process.argv.slice(2),
+  defaults: { maxPages?: number; pollTimeoutMs?: number } = {}
+): CliOptions {
   const once = args.includes('--once');
-  const rawMaxPages = args.find(arg => arg.startsWith('--max-pages='));
-  const rawTimeout = args.find(arg => arg.startsWith('--timeout-ms='));
+  const rawMaxPages = readFlagValue(args, '--max-pages');
+  const rawTimeout = readFlagValue(args, '--timeout-ms');
 
   const parsePositive = (raw: string | undefined, fallback: number): number => {
-    const parsed = raw ? Number.parseInt(raw.split('=')[1] ?? '', 10) : fallback;
-    return Number.isFinite(parsed) && parsed > 0 ? parsed : fallback;
+    const trimmed = raw?.trim();
+    if (!trimmed || !/^\d+$/.test(trimmed)) {
+      return fallback;
+    }
+    const parsed = Number.parseInt(trimmed, 10);
+    return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : fallback;
   };
 
   return {
     once,
-    maxPages: parsePositive(rawMaxPages, 4),
-    pollTimeoutMs: parsePositive(rawTimeout, 12_000),
+    maxPages: parsePositive(rawMaxPages, defaults.maxPages ?? 4),
+    pollTimeoutMs: parsePositive(rawTimeout, defaults.pollTimeoutMs ?? 12_000),
   };
 }
 
@@ -123,7 +144,7 @@ function withDefaultCursor(stateCursorFrom: bigint, reducerActionsCount: number,
   return reducerActionsCount === 0 ? stateCursorFrom : parsedCursor;
 }
 
-async function pollOnce(
+export async function pollOnce(
   config: AppConfig,
   reducers: SpacetimeReducerClient,
   maxPages: number,
@@ -136,7 +157,7 @@ async function pollOnce(
     {
       baseUrl: config.poller.hypersnapHttpUrl,
       pageSize: config.poller.hypersnapPageSize,
-      timeoutMs: Math.min(30_000, Math.max(5_000, pollTimeoutMs)),
+      timeoutMs: Math.max(1, pollTimeoutMs),
     },
     stateCursor,
     maxPages
@@ -221,26 +242,64 @@ async function waitForSpacetimeConnection(config: AppConfig['spacetime']) {
   });
 }
 
-(async () => {
-  const args = parseArgs();
+export function createCycleRunner(
+  executePoll: () => Promise<Summary>,
+  onLog: (message: string, summary: Summary) => void = logSummary
+): (label: string) => Promise<boolean> {
+  let inFlight = false;
+
+  return async (label: string): Promise<boolean> => {
+    if (inFlight) {
+      return true;
+    }
+
+    inFlight = true;
+    try {
+      const summary = await executePoll();
+      onLog(label, summary);
+      return !summary.error;
+    } catch (error) {
+      onLog(label, createFailureSummary(error));
+      return false;
+    } finally {
+      inFlight = false;
+    }
+  };
+}
+
+function isExecutedDirectly(): boolean {
+  if (!process.argv[1]) {
+    return false;
+  }
+
+  try {
+    return realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url));
+  } catch {
+    return path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+  }
+}
+
+async function main(): Promise<void> {
   const config = loadConfig();
+  const args = parseArgs(process.argv.slice(2), {
+    maxPages: config.poller.maxPagesPerPoll,
+    pollTimeoutMs: config.poller.hypersnapTimeoutMs,
+  });
 
   const conn = await waitForSpacetimeConnection(config.spacetime);
   const reducers = getReducerFunctions(conn);
 
-  const runCycle = async (label: string) => {
-    try {
-      const summary = await pollOnce(config, reducers, args.maxPages, args.pollTimeoutMs);
-      logSummary(label, summary);
-    } catch (error) {
-      logSummary(label, createFailureSummary(error));
-    }
-  };
+  const runCycle = createCycleRunner(() =>
+    pollOnce(config, reducers, args.maxPages, args.pollTimeoutMs)
+  );
 
-  await runCycle(args.once ? 'once completed' : 'poll cycle completed');
+  const succeeded = await runCycle(args.once ? 'once completed' : 'poll cycle completed');
 
   if (args.once) {
     conn.disconnect();
+    if (!succeeded) {
+      process.exitCode = 1;
+    }
     return;
   }
 
@@ -259,7 +318,11 @@ async function waitForSpacetimeConnection(config: AppConfig['spacetime']) {
 
   // keep process alive
   await new Promise<void>(() => undefined);
-})().catch(error => {
-  console.error(error);
-  process.exit(1);
-});
+}
+
+if (isExecutedDirectly()) {
+  main().catch(error => {
+    console.error(error);
+    process.exit(1);
+  });
+}
