@@ -1,6 +1,7 @@
 import { fetchAllHypersnapPages } from './hypersnap.js';
-import { isUpsert, type ParsedEvent } from './parse-hypersnap.js';
-import type { PollCursor } from './types.js';
+import { isUpsert } from './parse-hypersnap.js';
+import { acceptsCast } from '../spacetimedb/src/cast-order.js';
+import type { ParsedEvent, PollCursor } from './types.js';
 
 export interface FeedCastRow {
   hash: string;
@@ -109,23 +110,17 @@ export class HypersnapCastFeed {
     let removed = 0;
 
     for (const event of response.events) {
+      if (!event.hash) continue;
+      const previous = this.rowByHash.get(event.hash);
+      const id = safeBigInt(event.eventId);
+      if (!acceptsCast(previous?.eventId, previous?.deleted ?? false, id, event.kind === 'delete')) continue;
       if (isUpsert(event)) {
-        const previous = this.rowByHash.get(event.hash);
-        const previousEventId = previous?.eventId;
-        const incomingEventId = safeBigInt(event.eventId);
-        this.upsertCastFromEvent(event);
-
-        if (!previous) {
-          added += 1;
-        } else if (previous.deleted || previousEventId < incomingEventId) {
-          updated += 1;
-        }
-        continue;
-      }
-
-      const deleted = this.tombstoneCast(event.hash, safeBigInt(event.eventId));
-      if (deleted) {
-        removed += 1;
+        this.upsertCastFromEvent(event, id);
+        if (previous) updated += 1;
+        else added += 1;
+      } else {
+        this.tombstoneCast(event.hash, id);
+        if (previous && !previous.deleted) removed += 1;
       }
     }
 
@@ -134,7 +129,6 @@ export class HypersnapCastFeed {
     }
 
     const visibleRows = this.visibleRows();
-    const newestEventId = visibleRows.length > 0 ? visibleRows[0].eventId : this.cursor.fromEventId;
 
     return {
       added,
@@ -142,10 +136,7 @@ export class HypersnapCastFeed {
       removed,
       receivedCount: response.receivedCount,
       totalVisible: visibleRows.length,
-      lastCursor: {
-        fromEventId: newestEventId || this.cursor.fromEventId,
-        pageToken: response.cursor.pageToken,
-      },
+      lastCursor: { ...this.cursor },
       fromApi: this.config.baseUrl,
       latencyMs: Date.now() - startedAt,
     };
@@ -159,19 +150,8 @@ export class HypersnapCastFeed {
     };
   }
 
-  private upsertCastFromEvent(event: ParsedEvent & { kind: 'upsert' }): void {
-    if (!event.hash) {
-      return;
-    }
-
+  private upsertCastFromEvent(event: ParsedEvent & { kind: 'upsert' }, incomingEventId: bigint): void {
     const createdAtMillis = BigInt(Math.max(0, Math.trunc(event.createdAtSeconds))) * 1000n;
-    const existing = this.rowByHash.get(event.hash);
-    const incomingEventId = safeBigInt(event.eventId);
-
-    if (existing && existing.eventId > incomingEventId) {
-      return;
-    }
-
     this.rowByHash.set(event.hash, {
       hash: event.hash,
       fid: event.fid,
@@ -186,17 +166,7 @@ export class HypersnapCastFeed {
     });
   }
 
-  private tombstoneCast(hash: string, eventId: bigint): boolean {
-    const existing = this.rowByHash.get(hash);
-    if (!existing || existing.deleted) {
-      return false;
-    }
-
-    if (existing) {
-      existing.deleted = true;
-      return true;
-    }
-
+  private tombstoneCast(hash: string, eventId: bigint): void {
     this.rowByHash.set(hash, {
       hash,
       fid: 0,
@@ -209,8 +179,6 @@ export class HypersnapCastFeed {
       source: 'hypersnap',
       eventId,
     });
-
-    return true;
   }
 }
 

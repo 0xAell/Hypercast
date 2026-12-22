@@ -27,6 +27,22 @@ A Firebase-hosted TypeScript prototype that renders cast history from Hypersnap 
      - mode switch with auto-fallback from SpacetimeDB to Hypersnap
    - Health indicators and last-sync latency to support weak-agent clarity.
 
+## Replay a late deletion
+
+A page can deliver a remove before the post it names. The browser and the optional database module share [one rule](spacetimedb/src/cast-order.ts). Keep the greatest event ID for each cast hash, remember unseen removals, and let a removal win a tie. A newer add can restore the cast. The visible list is capped in the client. A database subscription still receives all active casts, so budget for its initial snapshot and the retained IDs in long sessions.
+
+```sh
+# Node 24. Install dependencies and the pinned OpenAI Jillclimb demo once.
+npm ci
+node tools/jillclimb/engine.mjs --setup
+# Local tests. No polling service, account, keys or running database needed.
+npm run check
+npm run test:jillclimb
+npm run --silent test:jillclimb -- --trace > /tmp/hypercast-orders.json
+```
+
+The [offline adapter](tools/jillclimb/replay.mjs) runs both four-event histories in all 24 orders, then restores each branch for four more events. Every step checks visibility and change counters against the real feed using synthetic HTTP pages. An independent maximum-ID check catches mistakes shared by both implementations. IDs above JavaScript’s safe-integer range must arrive as strings. See [Jillclimb](https://github.com/openai/jillclimb) for the underlying interpreter. This check runs outside the production bundle. WebSocket and database integration require a separate local run.
+
 ## Safety and Reliability
 
 - All incoming Hypersnap endpoint URLs are validated (protocol, hostname constraints).

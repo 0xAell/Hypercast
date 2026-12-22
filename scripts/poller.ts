@@ -168,7 +168,7 @@ async function pollOnce(
 
   const nextCursorState = toStateFilePayload({
     fromEventId: nextFromEventId,
-    pageToken: reducerActions.length > 0 ? result.cursor.pageToken : null,
+    pageToken: result.cursor.pageToken,
   });
 
   await reducers.updateCursor({

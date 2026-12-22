@@ -1,7 +1,7 @@
 import {
   DbConnection as SdkDbConnection,
   type ErrorContext,
-  type EventContext,
+  type SubscriptionEventContext,
 } from './module_bindings/index.js';
 
 import type {
@@ -59,32 +59,32 @@ export function getTables(conn: SdkDbConnection) {
 
 export function subscribeCasts(
   conn: SdkDbConnection,
-  onReady: (ctx: EventContext) => void,
-  onError: (ctx: ErrorContext, error: Error) => void,
-  limit: number
+  onReady: (ctx: SubscriptionEventContext) => void,
+  onError: (ctx: ErrorContext, error: Error) => void
 ): void {
-  const sql = `SELECT * FROM casts WHERE is_deleted = FALSE ORDER BY created_at_millis DESC LIMIT ${Math.max(1, limit)}`;
+  // Subscription SQL cannot ORDER BY or LIMIT. The UI sorts and slices its cache.
+  const sql = 'SELECT * FROM casts WHERE is_deleted = FALSE';
 
   conn
     .subscriptionBuilder()
-    .onApplied((ctx: EventContext) => {
+    .onApplied((ctx: SubscriptionEventContext) => {
       onReady(ctx);
     })
-    .onError(onError)
+    .onError(ctx => onError(ctx, ctx.event ?? new Error('Subscription failed')))
     .subscribe(sql);
 }
 
 export function subscribeSyncState(
   conn: SdkDbConnection,
-  onReady: (ctx: EventContext) => void,
+  onReady: (ctx: SubscriptionEventContext) => void,
   onError: (ctx: ErrorContext, error: Error) => void
 ): void {
   conn
     .subscriptionBuilder()
-    .onApplied((ctx: EventContext) => {
+    .onApplied((ctx: SubscriptionEventContext) => {
       onReady(ctx);
     })
-    .onError(onError)
+    .onError(ctx => onError(ctx, ctx.event ?? new Error('Subscription failed')))
     .subscribe('SELECT * FROM sync_state');
 }
 
