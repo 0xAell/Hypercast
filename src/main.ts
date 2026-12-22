@@ -300,10 +300,11 @@ function connectSpacetimeWithTimeout(
     const timeout = window.setTimeout(() => {
       if (!connected) {
         reject(new Error(`SpacetimeDB connect timeout (${DEFAULT_CONNECT_TIMEOUT_MS}ms)`));
+        connection.conn.disconnect();
       }
     }, DEFAULT_CONNECT_TIMEOUT_MS);
 
-    connectSpacetime(
+    const connection = connectSpacetime(
       config,
       ({ conn }) => {
         connected = true;
@@ -395,12 +396,14 @@ function boot() {
   hydrateForm(ui, config);
 
   let spacetimeDisconnect: (() => void) | null = null;
-  let refreshTimer: ReturnType<typeof window.setInterval> | null = null;
+  let refreshTimer: number | null = null;
   let activeFeed: HypersnapCastFeed | null = null;
-  let inFlight = false;
+  let generation = 0;
+  let refreshFeed: (() => Promise<void>) | null = null;
   let mode: TransportMode = config.ui.fallbackMode;
 
   const stopTransport = () => {
+    generation += 1;
     if (refreshTimer) {
       window.clearInterval(refreshTimer);
       refreshTimer = null;
@@ -410,7 +413,7 @@ function boot() {
       spacetimeDisconnect = null;
     }
     activeFeed = null;
-    inFlight = false;
+    refreshFeed = null;
   };
 
   const setEmpty = (message: string) => {
@@ -449,7 +452,7 @@ function boot() {
   };
 
   const startSpacetimeMode = async () => {
-    stopTransport();
+    const epoch = generation;
     mode = 'spacetime';
     config = { ...config, ui: { ...config.ui, fallbackMode: 'spacetime' } };
     if (!config.spacetime.enabled) {
@@ -457,9 +460,18 @@ function boot() {
     }
 
     renderState('spacetime', false, 'Connecting to SpacetimeDB...', 'initializing subscriptions', 'connecting', 'n/a', 0);
-    const conn = await connectSpacetimeWithTimeout(config.spacetime);
+    const conn = await connectSpacetimeWithTimeout(config.spacetime).catch(error => {
+      if (epoch === generation) throw error;
+      return null;
+    });
+    if (!conn) return;
+    if (epoch !== generation) {
+      conn.disconnect();
+      return;
+    }
 
     const render = () => {
+      if (epoch !== generation) return;
       const rows = readRowsFromCache(conn, config.ui.initialLimit);
       renderFeed(ui, rows, config.ui.initialLimit);
       renderState(
@@ -476,31 +488,45 @@ function boot() {
       );
     };
 
-    subscribeCasts(
-      conn,
-      () => {
+    // A batch of row events only needs one paint. Wait for both snapshots
+    // before reporting a successful connection, then render live changes.
+    let frame = 0;
+    let pending = 2;
+    const schedule = () => {
+      if (epoch !== generation || frame || pending) return;
+      frame = window.requestAnimationFrame(() => {
+        frame = 0;
         render();
-      },
-      (_ctx, error) => {
-        console.error('Spacetime subscription error', error);
-      },
-      config.ui.initialLimit
-    );
-
-    subscribeSyncState(
-      conn,
-      () => {
-        render();
-      },
-      (_ctx, error) => {
-        console.error('Spacetime sync error', error);
-      }
-    );
-
-    render();
+      });
+    };
+    const ready = () => {
+      pending -= 1;
+      schedule();
+    };
+    const failed = (_ctx: unknown, error: Error) => {
+      if (epoch !== generation) return;
+      console.error('Spacetime subscription error', error);
+      void startHypersnapMode();
+    };
+    const { casts, sync_state } = conn.db;
+    casts.onInsert(schedule);
+    casts.onUpdate(schedule);
+    casts.onDelete(schedule);
+    sync_state.onInsert(schedule);
+    sync_state.onUpdate(schedule);
+    sync_state.onDelete(schedule);
     spacetimeDisconnect = () => {
+      window.cancelAnimationFrame(frame);
+      casts.removeOnInsert(schedule);
+      casts.removeOnUpdate(schedule);
+      casts.removeOnDelete(schedule);
+      sync_state.removeOnInsert(schedule);
+      sync_state.removeOnUpdate(schedule);
+      sync_state.removeOnDelete(schedule);
       conn.disconnect();
     };
+    subscribeCasts(conn, ready, failed);
+    subscribeSyncState(conn, ready, failed);
   };
 
   const startHypersnapMode = async () => {
@@ -524,15 +550,18 @@ function boot() {
       reverse: config.hypersnap.reverse,
     });
 
+    const feed = activeFeed;
+    let inFlight = false;
     const poll = async () => {
-      if (inFlight || !activeFeed) {
+      if (inFlight || feed !== activeFeed) {
         return;
       }
 
       inFlight = true;
       try {
-        const summary = await activeFeed.refresh();
-        const rows = activeFeed.rows.slice(0, config.ui.initialLimit);
+        const summary = await feed.refresh();
+        if (feed !== activeFeed) return;
+        const rows = feed.rows.slice(0, config.ui.initialLimit);
         renderFeed(ui, rows, config.ui.initialLimit);
 
         renderState(
@@ -548,6 +577,7 @@ function boot() {
           `received ${summary.receivedCount} events, pageToken ${summary.lastCursor.pageToken ?? 'none'}`
         );
       } catch (error) {
+        if (feed !== activeFeed) return;
         const message = error instanceof Error ? error.message : 'unknown error';
         console.error('Hypersnap poll failed', error);
         renderState(
@@ -567,6 +597,7 @@ function boot() {
       }
     };
 
+    refreshFeed = poll;
     void poll();
     refreshTimer = window.setInterval(() => {
       void poll();
@@ -623,12 +654,8 @@ function boot() {
   ui.saveButton.addEventListener('click', applyForm);
   ui.refreshButton.addEventListener('click', () => {
     if (mode === 'hypersnap') {
-      void startHypersnapMode();
-      return;
-    }
-
-    if (!spacetimeDisconnect) {
-      void startMode('spacetime');
+      if (refreshFeed) void refreshFeed();
+      else void startHypersnapMode();
       return;
     }
 

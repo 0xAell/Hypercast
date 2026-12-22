@@ -72,7 +72,7 @@ const tablesSchema = schema({
 });
 
 const reducersSchema = __reducers(
-  reducerSchema('upsertCast', {
+  reducerSchema('upsert_cast', {
     hash: t.string(),
     fid: t.u32(),
     text: t.string(),
@@ -86,7 +86,7 @@ const reducersSchema = __reducers(
     parentHash: t.string().optional(),
     mentionsJson: t.string(),
   }),
-  reducerSchema('deleteCast', {
+  reducerSchema('delete_cast', {
     hash: t.string(),
     eventId: t.u64(),
     sourceType: t.string(),
@@ -94,7 +94,7 @@ const reducersSchema = __reducers(
     blockNumber: t.i64().optional(),
     eventTimestampMillis: t.u64(),
   }),
-  reducerSchema('updateCursor', {
+  reducerSchema('update_cursor', {
     fromEventId: t.u64(),
     pageToken: t.string().optional(),
     pollerName: t.string(),

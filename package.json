@@ -17,6 +17,7 @@
     "spacetimedb:publish:local": "spacetime publish --module-path spacetimedb --server local",
     "spacetimedb:publish": "spacetime publish --module-path spacetimedb --server maincloud",
     "test": "vitest run",
+    "test:jillclimb": "node --import tsx tools/jillclimb/replay.mjs",
     "test:watch": "vitest",
     "build:local": "npm run build:bundle",
     "check": "npm run test && npm run build:local"

@@ -176,7 +176,7 @@ function parseCastRemove(
   };
 }
 
-function parseDeletedMessage(
+function parseCastMessage(
   message: RawMessage | undefined,
   eventId: bigint,
   blockNumber: number,
@@ -209,7 +209,19 @@ function parseDeletedMessageList(
 
   const actions: ParsedEvent[] = [];
   for (const message of deletedMessages) {
-    actions.push(...parseDeletedMessage(message, eventId, blockNumber, eventSource, timestampSeconds));
+    // A CAST_ADD in deletedMessages describes the removed cast. Its text
+    // must never surface as a fresh post when the winning hash differs.
+    for (const event of parseCastMessage(message, eventId, blockNumber, eventSource, timestampSeconds)) {
+      if (event.kind === 'delete') actions.push(event);
+      else actions.push({
+        kind: 'delete',
+        hash: event.hash,
+        eventId: eventId.toString(),
+        sourceType: eventSource,
+        blockNumber,
+        eventTimestampSeconds: timestampSeconds,
+      });
+    }
   }
 
   return actions;
@@ -237,7 +249,7 @@ export function parseEventsResponse(rawJson: string): ParsedEventsPage {
     const eventSource = evt.type as string;
     const timestampSeconds = asNumber(evt.mergeMessageBody?.message?.data?.timestamp, Math.floor(Date.now() / 1000));
 
-    const eventActions = parseDeletedMessage(evt.mergeMessageBody?.message, eventId, blockNumber, eventSource, timestampSeconds);
+    const eventActions = parseCastMessage(evt.mergeMessageBody?.message, eventId, blockNumber, eventSource, timestampSeconds);
     for (const action of eventActions) {
       parsed.push(action);
     }
@@ -261,7 +273,7 @@ export function parseEventsResponse(rawJson: string): ParsedEventsPage {
     pageToken = next;
   }
 
-  const hasMore = pageToken !== null && parsed.length > 0;
+  const hasMore = pageToken !== null;
   const nextCursor = parsed.length > 0 ? maxEventId + 1n : 0n;
 
   return {

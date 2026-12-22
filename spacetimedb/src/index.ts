@@ -1,3 +1,4 @@
+import { acceptsCast } from './cast-order';
 import { schema, table, t } from 'spacetimedb/server';
 
 const spacetimedb = schema({
@@ -54,7 +55,7 @@ export const init = spacetimedb.init(ctx => {
   ctx.db.sync_state.insert({
     id: INITIAL_SYNC_STATE_ID,
     from_event_id: 0n,
-    page_token: null,
+    page_token: undefined,
     last_updated_millis: BigInt(Date.now()),
     poller_name: 'bootstrap',
   });
@@ -77,6 +78,7 @@ export const upsertCast = spacetimedb.reducer(
   },
   (ctx, args) => {
     const existing = ctx.db.casts.hash.find(args.hash);
+    if (!acceptsCast(existing?.event_id, existing?.is_deleted ?? false, args.eventId, false)) return;
     const now = BigInt(Date.now());
     const source = {
       source_type: args.sourceType,
@@ -109,7 +111,7 @@ export const upsertCast = spacetimedb.reducer(
       return;
     }
 
-    existing.update({ ...existing, ...row, ...source });
+    ctx.db.casts.hash.update({ ...existing, ...row, ...source });
   }
 );
 
@@ -124,6 +126,7 @@ export const deleteCast = spacetimedb.reducer(
   },
   (ctx, args) => {
     const existing = ctx.db.casts.hash.find(args.hash);
+    if (!acceptsCast(existing?.event_id, existing?.is_deleted ?? false, args.eventId, true)) return;
     const now = BigInt(Date.now());
 
     if (existing === null) {
@@ -139,15 +142,15 @@ export const deleteCast = spacetimedb.reducer(
         mentions: '[]',
         is_deleted: true,
         block_number: args.blockNumber,
-        parent_fid: null,
-        parent_hash: null,
+        parent_fid: undefined,
+        parent_hash: undefined,
         received_at_millis: now,
         updated_at_millis: now,
       });
       return;
     }
 
-    existing.update({
+    ctx.db.casts.hash.update({
       ...existing,
       is_deleted: true,
       source_type: args.sourceType,
@@ -179,7 +182,7 @@ export const updateCursor = spacetimedb.reducer(
       return;
     }
 
-    existing.update({
+    ctx.db.sync_state.id.update({
       ...existing,
       from_event_id: args.fromEventId,
       page_token: args.pageToken,

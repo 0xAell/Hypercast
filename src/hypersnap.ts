@@ -56,28 +56,25 @@ export async function fetchAllHypersnapPages(
     receivedCount: 0,
   };
 
+  const tokens = new Set<string>();
+  if (cursor.pageToken) tokens.add(cursor.pageToken);
   for (let page = 0; page < maxPages; page += 1) {
     const pageResult = await fetchHypersnapPage(config, cursor);
     aggregate.events.push(...pageResult.events);
     aggregate.receivedCount += pageResult.receivedCount;
-    if (!pageResult.hasMore || pageResult.cursor.fromEventId <= cursor.fromEventId) {
-      aggregate.hasMore = false;
-      aggregate.cursor = cursor;
-      aggregate.pageToken = cursor.pageToken;
-      break;
-    }
-
-    if (!pageResult.pageToken && pageResult.events.length === 0) {
-      aggregate.hasMore = false;
-      aggregate.cursor = pageResult.cursor;
-      aggregate.pageToken = pageResult.pageToken;
-      break;
-    }
-
-    cursor = pageResult.cursor;
+    // Tokens describe traversal, including reverse pages. The numeric watermark
+    // describes the next refresh after traversal and must never move backwards.
+    const fromEventId = pageResult.cursor.fromEventId > cursor.fromEventId
+      ? pageResult.cursor.fromEventId
+      : cursor.fromEventId;
+    const next = pageResult.pageToken;
+    const pageToken = next && !tokens.has(next) ? next : null;
+    cursor = { fromEventId, pageToken };
     aggregate.cursor = cursor;
-    aggregate.pageToken = pageResult.pageToken;
-    aggregate.hasMore = page === maxPages - 1 ? false : pageResult.hasMore;
+    aggregate.pageToken = pageToken;
+    aggregate.hasMore = pageToken !== null;
+    if (!pageToken) break;
+    tokens.add(pageToken);
   }
 
   return aggregate;
